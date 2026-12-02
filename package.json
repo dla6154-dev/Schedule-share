@@ -1,6 +1,6 @@
 {
   "name": "task-sharing-platform",
-  "version": "1.7.8",
+  "version": "1.7.9",
   "description": "Electron-based shared/private task board",
   "main": "main.js",
   "scripts": {

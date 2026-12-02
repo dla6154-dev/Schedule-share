@@ -859,7 +859,8 @@
         });
         const PRE_DEPARTURE_CHECK_LINKS = Object.freeze({
             jindo: 'https://vessel-inspection-app.pages.dev/#jindo',
-            namgang: 'https://vessel-inspection-app.pages.dev/#namgang'
+            namgang: 'https://vessel-inspection-app.pages.dev/#namgang',
+            mokpo: 'https://vessel-inspection-app.pages.dev/#mokpo'
         });
         const ELECTRONIC_DRONE_FORM_URL = 'https://dla6154-dev.github.io/shipinfo-system/drone-forms/';
         const BAND_POST_HELPER_URL = 'https://dla6154-dev.github.io/national-visibility-band-helper/';
@@ -1564,7 +1565,7 @@
         
         const initialAuthToken = null; 
         const firebaseConfig = FIREBASE_CONFIG;
-        let APP_VERSION = "1.7.8";
+        let APP_VERSION = "1.7.9";
                 if (ipcRenderer) {
             try {
                 APP_VERSION = ipcRenderer.sendSync('get-app-version');
@@ -5977,6 +5978,7 @@
                                         <div id="pre-departure-check-menu" class="admin-popover">
                                             <button id="pre-departure-check-jindo-btn">진도</button>
                                             <button id="pre-departure-check-namgang-btn">남강</button>
+                                            <button id="pre-departure-check-mokpo-btn">목포</button>
                                         </div>
                                     ` : ''}
                                 </div>
@@ -6073,6 +6075,13 @@
                 preDepartureCheckNamgangBtn.onclick = (event) => {
                     event.stopPropagation();
                     window.openPreDepartureCheckPage('namgang');
+                };
+            }
+            const preDepartureCheckMokpoBtn = document.getElementById('pre-departure-check-mokpo-btn');
+            if (preDepartureCheckMokpoBtn) {
+                preDepartureCheckMokpoBtn.onclick = (event) => {
+                    event.stopPropagation();
+                    window.openPreDepartureCheckPage('mokpo');
                 };
             }
             const electronicDroneFormBtn = document.getElementById('open-electronic-drone-form-btn');
