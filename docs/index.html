@@ -45,7 +45,7 @@
         }
         #open-task-modal-btn,
         #open-notice-modal-btn,
-        #open-dispatch-rotation-btn,
+        #open-tomorrow-forecast-btn,
         #holiday-work-panel,
         #holiday-work-toggle-btn,
         #pre-departure-check-panel,
@@ -334,7 +334,7 @@
             flex: 0 0 auto;
         }
         .admin-quick-btn.notice { color: #3e5364; background: #f5f5f0; }
-        .admin-quick-btn.dispatch { color: #3f584d; background: #edf2ec; }
+        .admin-quick-btn.forecast { color: #3f584d; background: #edf2ec; }
         .admin-quick-btn.holiday { color: #8b4038; background: #faece8; border-color: #dec1ba; }
         .admin-quick-btn.band { color: #416047; background: #edf3e9; border-color: #c5d0bd; }
         .admin-quick-btn.departure { color: #34546b; background: #eaf1f4; border-color: #bdccd4; }
@@ -830,6 +830,7 @@
     <!-- Firebase SDK (모듈) -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         // [수정] updateDoc import 추가
         import { getFirestore, doc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
@@ -864,7 +865,7 @@
         });
         const ELECTRONIC_DRONE_FORM_URL = 'https://dla6154-dev.github.io/shipinfo-system/drone-forms/';
         const BAND_POST_HELPER_URL = 'https://dla6154-dev.github.io/national-visibility-band-helper/';
-        const DISPATCH_ROTATION_URL = 'https://vessel-inspection-app.pages.dev/dispatch_rotation';
+        const TOMORROW_FORECAST_URL = 'https://ferry-forecast-image.web.app';
         const WEATHER_SUPABASE_URL = 'https://fnpsaypaxpxyyqmrqwai.supabase.co';
         const WEATHER_SUPABASE_KEY = 'sb_publishable_o-xN5hfZL6zWqrSGfilJDw_YJNhNEOx';
         const WEATHER_HISTORY_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -1565,7 +1566,7 @@
         
         const initialAuthToken = null; 
         const firebaseConfig = FIREBASE_CONFIG;
-        let APP_VERSION = "1.7.9";
+        let APP_VERSION = "1.7.10";
                 if (ipcRenderer) {
             try {
                 APP_VERSION = ipcRenderer.sendSync('get-app-version');
@@ -2754,22 +2755,22 @@
             window.handleReadNotice(noticeId);
         };
 
-        window.openDispatchRotationPage = () => {
+        window.openTomorrowForecastPage = () => {
             setState({ isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false });
             try {
-                const dispatchWindow = window.open(
-                    DISPATCH_ROTATION_URL,
-                    'dispatch-rotation',
+                const forecastWindow = window.open(
+                    TOMORROW_FORECAST_URL,
+                    'tomorrow-forecast',
                     getMaximizedPopupFeatures()
                 );
-                if (!dispatchWindow) {
-                    setState({ statusMessage: '팝업이 차단되어 파견지 순번 페이지를 열 수 없습니다.' });
+                if (!forecastWindow) {
+                    setState({ statusMessage: '팝업이 차단되어 내일의 예보 페이지를 열 수 없습니다.' });
                     return;
                 }
-                maximizePopupWindow(dispatchWindow);
+                maximizePopupWindow(forecastWindow);
             } catch (error) {
-                console.error('Failed to open dispatch rotation page:', error);
-                setState({ statusMessage: '파견지 순번 페이지를 열 수 없습니다.' });
+                console.error('Failed to open tomorrow forecast page:', error);
+                setState({ statusMessage: '내일의 예보 페이지를 열 수 없습니다.' });
             }
         };
 
@@ -3839,7 +3840,53 @@
         };
 
         // Task 추가 함수 (등록 후 알림 요청 제거, 리스너가 처리)
-        const handleAddTask = async (text, dueDate, isSharedType, memoText, assigneeText) => {
+        const TASK_PHOTO_CENTER_ID = 'jindo-center-f9754e40-dce2-40ca-bab4-1bdb9212ae2c';
+
+        async function saveTaskWithPhotos(targetRef, taskData, files) {
+            const taskRef = doc(targetRef);
+            if (!files.length) return setDoc(taskRef, taskData);
+            const centerId = appId;
+            if (centerId !== TASK_PHOTO_CENTER_ID) throw new Error('진도센터에서만 사진을 첨부할 수 있습니다.');
+            const storage = getStorage(state.app);
+            const uploaded = [];
+            try {
+                const photos = [];
+                for (const file of files) {
+                    const objectRef = storageRef(storage, `task-photos/${centerId}/${taskData.creatorId}/${taskRef.id}/${crypto.randomUUID()}`);
+                    await uploadBytes(objectRef, file, { contentType: file.type });
+                    uploaded.push(objectRef);
+                    photos.push({ name: file.name, path: objectRef.fullPath, url: await getDownloadURL(objectRef) });
+                }
+                await setDoc(taskRef, { ...taskData, photos });
+            } catch (error) {
+                await Promise.allSettled(uploaded.map(objectRef => deleteObject(objectRef)));
+                throw error;
+            }
+        }
+
+        window.viewTaskPhoto = (taskId, isShared, index) => {
+            const task = (isShared ? state.tasks : state.privateTasks).find(item => item.id === taskId);
+            const photo = task?.photos?.[index];
+            if (!photo || !String(photo.url).startsWith('https://firebasestorage.googleapis.com/')) return;
+            document.getElementById('task-photo-viewer')?.remove();
+            const dialog = document.createElement('dialog');
+            dialog.id = 'task-photo-viewer';
+            dialog.style.cssText = 'max-width:95vw;max-height:95vh;padding:16px;border:0;border-radius:12px;';
+            const close = document.createElement('button');
+            close.textContent = '닫기';
+            close.style.cssText = 'display:block;margin:0 0 12px auto;padding:8px 16px;';
+            close.onclick = () => dialog.close();
+            const img = document.createElement('img');
+            img.alt = photo.name || '첨부 사진';
+            img.style.cssText = 'max-width:85vw;max-height:80vh;object-fit:contain;';
+            img.src = photo.url;
+            dialog.append(close, img);
+            dialog.addEventListener('close', () => dialog.remove());
+            document.body.append(dialog);
+            dialog.showModal();
+        };
+
+        const handleAddTask = async (text, dueDate, isSharedType, memoText, assigneeText, photos = []) => {
             if (state.isFirebaseError || !state.db || !state.userId || !appId) {
                 setState({ statusMessage: "인증 정보를 불러오는 중이거나 Firebase 오류입니다." });
                 return false;
@@ -3864,7 +3911,7 @@
                 };
 
                 try {
-                    await setDoc(doc(privateRef), privateTaskData);
+                    await saveTaskWithPhotos(privateRef, privateTaskData, photos);
                     setState({ 
                         statusMessage: "개인 업무에 등록되었습니다.", 
                         isTaskModalOpen: false 
@@ -3901,7 +3948,7 @@
                     return false;
                 }
                 // addDoc 대신 doc(ref)으로 참조를 가져와 setDoc을 사용합니다.
-                await setDoc(doc(sharedRef), taskData); 
+                await saveTaskWithPhotos(sharedRef, taskData, photos);
                 
                 const message = "팀 공유 업무에 등록되었습니다.";
                 setState({ 
@@ -4398,6 +4445,7 @@
                         <p class="task-card-title text-base font-medium break-words ${isCompleted ? 'text-gray-500' : 'text-gray-800'} mb-1">
                             ${task.text}
                         </p>
+                        ${Array.isArray(task.photos) ? `<div class="flex flex-wrap gap-2">${task.photos.map((photo, index) => `<button type="button" class="text-xs px-2 py-1 rounded bg-blue-50 text-blue-800 window-no-drag" onclick="window.viewTaskPhoto('${task.id}', ${isShared}, ${index})" title="${escapeAttribute(photo.name)}">사진 ${index + 1} 보기</button>`).join('')}</div>` : ''}
 
                         <!-- 하단 정보 라인 -->
                         <div class="task-card-meta flex items-center space-x-3 mt-1 text-xs">
@@ -4880,6 +4928,13 @@
                                 ></textarea>
                             </div>
                             
+                            ${appId === TASK_PHOTO_CENTER_ID ? `
+                            <div class="mb-4">
+                                <label for="task-photos" class="block text-sm font-medium mb-1">사진 첨부 (최대 5장, 장당 5MB)</label>
+                                <input id="task-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple />
+                                <p id="task-photo-error" role="alert" class="text-sm text-red-600"></p>
+                            </div>
+                            ` : ''}
                             <div id="task-type-container" class="mb-6 p-3 rounded-lg border bg-indigo-50 border-indigo-300">
                                 <p class="text-xs font-semibold mb-2 text-gray-700">업무 유형 선택</p>
                                 
@@ -4986,11 +5041,16 @@
                 const dueDate = document.getElementById('dueDate').value;
                 const memoText = document.getElementById('memoText').value;
                 const isShared = form.querySelector('input[name="taskType"]:checked').value === 'shared';
+                const photos = Array.from(document.getElementById('task-photos')?.files || []);
+                if (photos.length > 5 || photos.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size === 0 || file.size > 5 * 1024 * 1024)) {
+                    document.getElementById('task-photo-error').textContent = 'JPG, PNG, WebP 사진을 장당 5MB 이하로 최대 5장 선택해주세요.';
+                    return;
+                }
                 
                 submitButton.disabled = true;
                 submitText.textContent = '등록 중...';
 
-                const success = await handleAddTask(taskText, dueDate, isShared, memoText, assigneeText); // 메모 포함 등록
+                const success = await handleAddTask(taskText, dueDate, isShared, memoText, assigneeText, photos);
 
                 if (!success) {
                     submitButton.disabled = false;
@@ -5946,9 +6006,9 @@
                                     ${hasUnreadNotices ? `<span class="admin-unread-dot" aria-label="읽지 않은 공지사항"></span>` : ''}
                                 </div>
                                 <div class="admin-quick-item">
-                                    <button id="open-dispatch-rotation-btn" class="admin-quick-btn dispatch" title="파견지 순번 열기">
+                                    <button id="open-tomorrow-forecast-btn" class="admin-quick-btn forecast" title="내일의 예보 열기">
                                         ${createIcon('Calendar')}
-                                        파견지 순번
+                                        내일의 예보
                                     </button>
                                 </div>
                                 <div id="holiday-work-panel" class="admin-quick-item">
@@ -6031,9 +6091,9 @@
             document.getElementById('open-task-modal-btn').onclick = () => setState({ isTaskModalOpen: true, isNicknameModalOpen: false, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
             document.getElementById('open-nickname-modal-btn').onclick = () => setState({ isNicknameModalOpen: true, isTaskModalOpen: false, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
             document.getElementById('open-notice-modal-btn').onclick = () => setState({ isNoticeModalOpen: true, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
-            const dispatchRotationButton = document.getElementById('open-dispatch-rotation-btn');
-            if (dispatchRotationButton) {
-                dispatchRotationButton.onclick = () => window.openDispatchRotationPage();
+            const tomorrowForecastButton = document.getElementById('open-tomorrow-forecast-btn');
+            if (tomorrowForecastButton) {
+                tomorrowForecastButton.onclick = () => window.openTomorrowForecastPage();
             }
             const holidayWorkToggleBtn = document.getElementById('holiday-work-toggle-btn');
             if (holidayWorkToggleBtn) {

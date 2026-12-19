@@ -45,7 +45,7 @@
         }
         #open-task-modal-btn,
         #open-notice-modal-btn,
-        #open-dispatch-rotation-btn,
+        #open-tomorrow-forecast-btn,
         #holiday-work-panel,
         #holiday-work-toggle-btn,
         #pre-departure-check-panel,
@@ -334,7 +334,7 @@
             flex: 0 0 auto;
         }
         .admin-quick-btn.notice { color: #3e5364; background: #f5f5f0; }
-        .admin-quick-btn.dispatch { color: #3f584d; background: #edf2ec; }
+        .admin-quick-btn.forecast { color: #3f584d; background: #edf2ec; }
         .admin-quick-btn.holiday { color: #8b4038; background: #faece8; border-color: #dec1ba; }
         .admin-quick-btn.band { color: #416047; background: #edf3e9; border-color: #c5d0bd; }
         .admin-quick-btn.departure { color: #34546b; background: #eaf1f4; border-color: #bdccd4; }
@@ -830,6 +830,7 @@
     <!-- Firebase SDK (모듈) -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         // [수정] updateDoc import 추가
         import { getFirestore, doc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
@@ -852,6 +853,8 @@
         // 1. Firebase 설정 및 전역 변수
         // ====================================================================
 
+        const IS_JINDO_EDITION = ipcRenderer?.sendSync('get-jindo-edition') === true;
+        if (IS_JINDO_EDITION) document.title = '진도센터 업무공유';
         let appId = null; 
         const HOLIDAY_WORK_LINKS = Object.freeze({
             admin: 'https://komsa-comp-leave.pages.dev/mokpo/admin',
@@ -864,7 +867,7 @@
         });
         const ELECTRONIC_DRONE_FORM_URL = 'https://dla6154-dev.github.io/shipinfo-system/drone-forms/';
         const BAND_POST_HELPER_URL = 'https://dla6154-dev.github.io/national-visibility-band-helper/';
-        const DISPATCH_ROTATION_URL = 'https://vessel-inspection-app.pages.dev/dispatch_rotation';
+        const TOMORROW_FORECAST_URL = 'https://ferry-forecast-image.web.app';
         const WEATHER_SUPABASE_URL = 'https://fnpsaypaxpxyyqmrqwai.supabase.co';
         const WEATHER_SUPABASE_KEY = 'sb_publishable_o-xN5hfZL6zWqrSGfilJDw_YJNhNEOx';
         const WEATHER_HISTORY_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -1565,7 +1568,7 @@
         
         const initialAuthToken = null; 
         const firebaseConfig = FIREBASE_CONFIG;
-        let APP_VERSION = "1.7.9";
+        let APP_VERSION = "1.7.10";
                 if (ipcRenderer) {
             try {
                 APP_VERSION = ipcRenderer.sendSync('get-app-version');
@@ -2170,7 +2173,7 @@
                 <div id="table-window" class="wrap">
                     <header>
                         <h1>표 편집</h1>
-                        <p>업무: ${state.tableEditTitle || ''}</p>
+                        <p>업무: ${escapeHtml(state.tableEditTitle)}</p>
                     </header>
                     <div class="controls">
                         <div class="group">
@@ -2563,7 +2566,7 @@
          * 관리자 업무 수정 모달 열기/닫기
          */
         window.openTaskEditModal = (taskId, isShared) => {
-            if (!state.isAdmin) {
+            if (!canEditTask(taskId, isShared)) {
                 setState({ statusMessage: "관리자 모드에서만 업무를 수정할 수 있습니다." });
                 return;
             }
@@ -2754,22 +2757,22 @@
             window.handleReadNotice(noticeId);
         };
 
-        window.openDispatchRotationPage = () => {
+        window.openTomorrowForecastPage = () => {
             setState({ isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false });
             try {
-                const dispatchWindow = window.open(
-                    DISPATCH_ROTATION_URL,
-                    'dispatch-rotation',
+                const forecastWindow = window.open(
+                    TOMORROW_FORECAST_URL,
+                    'tomorrow-forecast',
                     getMaximizedPopupFeatures()
                 );
-                if (!dispatchWindow) {
-                    setState({ statusMessage: '팝업이 차단되어 파견지 순번 페이지를 열 수 없습니다.' });
+                if (!forecastWindow) {
+                    setState({ statusMessage: '팝업이 차단되어 내일의 예보 페이지를 열 수 없습니다.' });
                     return;
                 }
-                maximizePopupWindow(dispatchWindow);
+                maximizePopupWindow(forecastWindow);
             } catch (error) {
-                console.error('Failed to open dispatch rotation page:', error);
-                setState({ statusMessage: '파견지 순번 페이지를 열 수 없습니다.' });
+                console.error('Failed to open tomorrow forecast page:', error);
+                setState({ statusMessage: '내일의 예보 페이지를 열 수 없습니다.' });
             }
         };
 
@@ -3406,9 +3409,8 @@
             const tableData = normalizeTableData(state.tableEditData);
             const columnWidths = normalizeColumnWidths(tableData[0].length, state.tableEditColumnWidths);
             const rowHeights = normalizeRowHeights(tableData.length, state.tableEditRowHeights);
-            const docRef = doc(targetRef, state.tableEditTaskId);
             try {
-                await updateDoc(docRef, {
+                await updateTaskFields(targetRef, state.tableEditTaskId, state.tableEditIsShared, {
                     table: { rows: serializeTableRows(tableData), columnWidths, rowHeights },
                     tableUpdatedAt: serverTimestamp()
                 });
@@ -3656,6 +3658,10 @@
             setupPrivateListener();
             setupNoticeListener();
             setupNoticeReadListener();
+            if (usesJindoTasks()) {
+                listenForJindoSharedTasks();
+                return;
+            }
 
             // 1. 공유 업무 리스너 (알림 로직 포함)
             const unsubscribeShared = onSnapshot(query(sharedRef), (snapshot) => {
@@ -3713,6 +3719,7 @@
                 console.error("공유 업무 실시간 리스너 오류:", error);
                 setState({ statusMessage: `공유 업무 데이터 로드 오류: ${error.message}` });
             });
+            state.unsubscribeShared = unsubscribeShared;
         };
         
         // 닉네임 설정 함수 (변경 없음)
@@ -3839,7 +3846,178 @@
         };
 
         // Task 추가 함수 (등록 후 알림 요청 제거, 리스너가 처리)
-        const handleAddTask = async (text, dueDate, isSharedType, memoText, assigneeText) => {
+        const TASK_PHOTO_CENTER_ID = 'jindo-center-f9754e40-dce2-40ca-bab4-1bdb9212ae2c';
+        const usesJindoTasks = () => IS_JINDO_EDITION && appId === TASK_PHOTO_CENTER_ID;
+        const canEditTask = (taskId, isShared) => isShared && usesJindoTasks()
+            ? state.tasks.find(task => task.id === taskId)?.creatorId === state.userId
+            : state.isAdmin;
+
+        async function jindoTaskRequest(action, data = {}) {
+            const token = await state.auth?.currentUser?.getIdToken();
+            if (!token) throw new Error('로그인 후 다시 시도해주세요.');
+            const response = await fetch(`${WEATHER_SUPABASE_URL}/functions/v1/jindo-tasks-preview`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ action, ...data }),
+                signal: AbortSignal.timeout(20000)
+            });
+            if (response.ok) return action === 'photo' ? response.blob() : response.json();
+            const { error } = await response.json().catch(() => ({}));
+            const failure = new Error({
+                code_required: '진도센터 접속 코드가 필요하거나 일치하지 않습니다.',
+                not_allowed: '작성자만 이 업무를 수정하거나 삭제할 수 있습니다.',
+                rate_limited: '인증 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.',
+                invalid_photo: '지원하는 사진 형식과 첨부 용량을 확인해주세요.'
+            }[error] || '진도센터 업무 서버에 연결할 수 없습니다.');
+            failure.code = error;
+            throw failure;
+        }
+
+        function decodeJindoField(value) {
+            if (!value || 'nullValue' in value) return null;
+            if ('arrayValue' in value) return (value.arrayValue.values || []).map(decodeJindoField);
+            if ('mapValue' in value) return Object.fromEntries(Object.entries(value.mapValue.fields || {}).map(([key, v]) => [key, decodeJindoField(v)]));
+            if ('integerValue' in value) return Number(value.integerValue);
+            if ('timestampValue' in value) return new Date(value.timestampValue);
+            return value.stringValue ?? value.doubleValue ?? value.booleanValue ?? null;
+        }
+
+        let jindoRefresh = null;
+        function listenForJindoSharedTasks() {
+            let stopped = false;
+            let pending = false;
+            let previous = null;
+            const refresh = async () => {
+                if (stopped || pending) return;
+                pending = true;
+                try {
+                    const rows = [];
+                    let offset = 0;
+                    do {
+                        const page = await jindoTaskRequest('list', { offset });
+                        rows.push(...page.tasks);
+                        offset = page.nextOffset;
+                    } while (offset !== null && !stopped);
+                    if (stopped) return;
+                    const revision = JSON.stringify(rows);
+                    if (revision === previous) return;
+                    const tasks = rows.map(row => ({
+                        ...Object.fromEntries(Object.entries(row.firestore_fields).map(([key, value]) => [key, decodeJindoField(value)])),
+                        id: /^[a-zA-Z0-9_-]{1,128}$/.test(row.firebase_id) ? row.firebase_id : '',
+                        isShared: true
+                    })).filter(task => task.id);
+                    if (previous !== null) {
+                        for (const task of tasks) {
+                            if (!loadedSharedTaskIds.has(task.id) && task.creatorId !== state.userId) {
+                                ipcRenderer?.send('show-notification', { title: '새 진도센터 공유 업무', body: String(task.text || '').slice(0, 50) });
+                            }
+                        }
+                    }
+                    tasks.forEach(task => loadedSharedTaskIds.add(task.id));
+                    previous = revision;
+                    setState({ tasks, loading: false });
+                } catch (error) {
+                    if (stopped) return;
+                    if (error.code === 'code_required' && !state.isServerSwitchModalOpen) {
+                        previous = null;
+                        setState({ tasks: [], loading: true, isServerSwitchModalOpen: true, serverSwitchTargetAppId: TASK_PHOTO_CENTER_ID, serverSwitchTargetLabel: '진도센터', serverSwitchError: '' });
+                    } else if (error.code !== 'code_required' && state.statusMessage !== error.message) {
+                        setState({ loading: false, statusMessage: error.message });
+                    }
+                } finally {
+                    pending = false;
+                }
+            };
+            jindoRefresh = refresh;
+            const timer = setInterval(refresh, 12000);
+            state.unsubscribeShared = () => {
+                stopped = true;
+                clearInterval(timer);
+                if (jindoRefresh === refresh) jindoRefresh = null;
+            };
+            void refresh();
+        }
+
+        async function saveJindoTask(taskData, files) {
+            if (files.reduce((total, file) => total + file.size, 0) > 3 * 1024 * 1024) {
+                throw new Error('진도센터 공유 업무 사진은 합계 3MB까지 첨부할 수 있습니다.');
+            }
+            const photos = await Promise.all(files.map(async file => {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                let binary = '';
+                for (let start = 0; start < bytes.length; start += 8192) binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+                return { name: file.name, type: file.type, base64: btoa(binary) };
+            }));
+            const { text, dueDate, memo, assignee, creatorName } = taskData;
+            await jindoTaskRequest('create', { taskId: crypto.randomUUID(), fields: { text, dueDate, memo, assignee, creatorName }, photos });
+            void jindoRefresh?.();
+        }
+
+        async function updateTaskFields(ref, taskId, isShared, fields) {
+            if (!isShared || !usesJindoTasks()) return updateDoc(doc(ref, taskId), fields);
+            const { updatedAt, tableUpdatedAt, ...values } = fields;
+            await jindoTaskRequest(Object.hasOwn(values, 'table') ? 'table' : 'edit', { taskId, fields: values });
+            void jindoRefresh?.();
+        }
+
+        async function saveTaskWithPhotos(targetRef, taskData, files) {
+            const taskRef = doc(targetRef);
+            if (!files.length) return setDoc(taskRef, taskData);
+            const centerId = appId;
+            if (centerId !== TASK_PHOTO_CENTER_ID) throw new Error('진도센터에서만 사진을 첨부할 수 있습니다.');
+            const storage = getStorage(state.app);
+            const uploaded = [];
+            try {
+                const photos = [];
+                for (const file of files) {
+                    const objectRef = storageRef(storage, `task-photos/${centerId}/${taskData.creatorId}/${taskRef.id}/${crypto.randomUUID()}`);
+                    await uploadBytes(objectRef, file, { contentType: file.type });
+                    uploaded.push(objectRef);
+                    photos.push({ name: file.name, path: objectRef.fullPath, url: await getDownloadURL(objectRef) });
+                }
+                await setDoc(taskRef, { ...taskData, photos });
+            } catch (error) {
+                await Promise.allSettled(uploaded.map(objectRef => deleteObject(objectRef)));
+                throw error;
+            }
+        }
+
+        window.viewTaskPhoto = async (taskId, isShared, index) => {
+            const task = (isShared ? state.tasks : state.privateTasks).find(item => item.id === taskId);
+            const photo = task?.photos?.[index];
+            if (!photo) return;
+            const jindoPhoto = isShared && usesJindoTasks();
+            let photoUrl = photo.url;
+            if (jindoPhoto) {
+                try {
+                    photoUrl = URL.createObjectURL(await jindoTaskRequest('photo', { taskId, index }));
+                } catch (error) {
+                    setState({ statusMessage: error.message });
+                    return;
+                }
+            } else if (!String(photoUrl).startsWith('https://firebasestorage.googleapis.com/')) return;
+            document.getElementById('task-photo-viewer')?.remove();
+            const dialog = document.createElement('dialog');
+            dialog.id = 'task-photo-viewer';
+            dialog.style.cssText = 'max-width:95vw;max-height:95vh;padding:16px;border:0;border-radius:12px;';
+            const close = document.createElement('button');
+            close.textContent = '닫기';
+            close.style.cssText = 'display:block;margin:0 0 12px auto;padding:8px 16px;';
+            close.onclick = () => dialog.close();
+            const img = document.createElement('img');
+            img.alt = photo.name || '첨부 사진';
+            img.style.cssText = 'max-width:85vw;max-height:80vh;object-fit:contain;';
+            img.src = photoUrl;
+            dialog.append(close, img);
+            dialog.addEventListener('close', () => {
+                if (jindoPhoto) URL.revokeObjectURL(photoUrl);
+                dialog.remove();
+            });
+            document.body.append(dialog);
+            dialog.showModal();
+        };
+
+        const handleAddTask = async (text, dueDate, isSharedType, memoText, assigneeText, photos = []) => {
             if (state.isFirebaseError || !state.db || !state.userId || !appId) {
                 setState({ statusMessage: "인증 정보를 불러오는 중이거나 Firebase 오류입니다." });
                 return false;
@@ -3864,7 +4042,7 @@
                 };
 
                 try {
-                    await setDoc(doc(privateRef), privateTaskData);
+                    await saveTaskWithPhotos(privateRef, privateTaskData, photos);
                     setState({ 
                         statusMessage: "개인 업무에 등록되었습니다.", 
                         isTaskModalOpen: false 
@@ -3901,7 +4079,8 @@
                     return false;
                 }
                 // addDoc 대신 doc(ref)으로 참조를 가져와 setDoc을 사용합니다.
-                await setDoc(doc(sharedRef), taskData); 
+                if (usesJindoTasks()) await saveJindoTask(taskData, photos);
+                else await saveTaskWithPhotos(sharedRef, taskData, photos);
                 
                 const message = "팀 공유 업무에 등록되었습니다.";
                 setState({ 
@@ -3941,8 +4120,7 @@
                     setState({ statusMessage: "메모를 저장할 작업 경로를 찾을 수 없습니다." });
                     return false;
                 }
-                const docRef = doc(targetRef, memoEditTaskId);
-                await updateDoc(docRef, { memo: memoValue, updatedAt: serverTimestamp() });
+                await updateTaskFields(targetRef, memoEditTaskId, memoEditIsShared, { memo: memoValue, updatedAt: serverTimestamp() });
 
                 setState({
                     statusMessage: "메모가 업데이트되었습니다.",
@@ -3964,8 +4142,8 @@
          * 관리자 업무 수정 함수
          */
         window.handleUpdateTask = async () => {
-            if (!state.isAdmin) {
-                setState({ statusMessage: "관리자 모드에서만 업무를 수정할 수 있습니다." });
+            if (!canEditTask(state.taskEditId, state.taskEditIsShared)) {
+                setState({ statusMessage: "이 업무를 수정할 수 없습니다." });
                 return false;
             }
             if (state.isFirebaseError || !state.db || !state.userId || !appId) {
@@ -3991,8 +4169,7 @@
             }
 
             try {
-                const docRef = doc(targetRef, taskEditId);
-                await updateDoc(docRef, {
+                await updateTaskFields(targetRef, taskEditId, taskEditIsShared, {
                     text: trimmedText,
                     dueDate: state.taskEditDueDate || null,
                     memo: trimmedMemo.length ? trimmedMemo : null,
@@ -4081,8 +4258,19 @@
             const { sharedRef, resolutionRef, privateRef } = getCollectionRefs();
             
             if (isShared) {
+                if (usesJindoTasks() && state.tasks.find(task => task.id === taskId)?.creatorId === state.userId) {
+                    if (!window.confirm('이 공유 업무를 팀 전체에서 삭제하시겠습니까?')) return;
+                    try {
+                        await jindoTaskRequest('delete', { taskId });
+                        void jindoRefresh?.();
+                        setState({ statusMessage: '공유 업무를 삭제했습니다.' });
+                    } catch (error) {
+                        setState({ statusMessage: error.message });
+                    }
+                    return;
+                }
                 
-                if (state.isAdmin) {
+                if (state.isAdmin && !usesJindoTasks()) {
                     if (!sharedRef) {
                         setState({ statusMessage: "공유 업무 저장소를 찾을 수 없습니다." });
                         return;
@@ -4146,7 +4334,8 @@
         // ====================================================================
         const setupTeamListSync = () => {
             if (!teamListDocRef || teamListUnsubscribe || !state.db) return;
-            teamListUnsubscribe = onSnapshot(teamListDocRef, (snapshot) => {
+            teamListUnsubscribe = onSnapshot(teamListDocRef, { includeMetadataChanges: IS_JINDO_EDITION }, (snapshot) => {
+                if (IS_JINDO_EDITION && snapshot.metadata.fromCache) return;
                 if (!snapshot.exists()) return;
                 const data = snapshot.data();
                 if (data && Array.isArray(data.servers)) {
@@ -4188,6 +4377,7 @@
                     setState({ userId, isAuthReady: true, loading: initialLoading }); 
 
                     // 인증 완료 후, appId가 이미 설정된 경우 (main.js에서 받은 경우)만 리스너 설정
+                    if (userId && IS_JINDO_EDITION) setupTeamListSync();
                     if (userId && appId !== null) {
                         setupFirestoreListeners();
                         setupProfileListener(); 
@@ -4292,7 +4482,7 @@
                     serverSwitchTargetAppId: data?.appId || null,
                     serverSwitchTargetLabel: data?.label || '',
                     serverSwitchPassword: '',
-                    serverSwitchError: ''
+                    serverSwitchError: data?.passwordSetupRequired ? '일반 업무 공유 플랫폼에서 진도센터 비밀번호를 먼저 설정해주세요.' : ''
                 });
             });
 
@@ -4380,7 +4570,9 @@
             const deleteButtonClasses = state.isAdmin 
                 ? 'text-red-500 hover:text-red-700 bg-red-100 hover:bg-red-200 rounded-full p-1'
                 : 'text-gray-300 hover:text-red-500';
-            const deleteButtonTooltip = state.isAdmin ? '[관리자] 영구 삭제' : '개인 완료 처리';
+            const deleteButtonTooltip = isShared && usesJindoTasks()
+                ? (task.creatorId === state.userId ? '공유 업무 삭제' : '개인 완료 처리')
+                : state.isAdmin ? '[관리자] 영구 삭제' : '개인 완료 처리';
 
             return `
                 <li class="${liClasses}">
@@ -4396,8 +4588,9 @@
                     <!-- 업무 내용 및 정보 -->
                     <div class="task-card-content flex-grow min-w-0 pr-12">
                         <p class="task-card-title text-base font-medium break-words ${isCompleted ? 'text-gray-500' : 'text-gray-800'} mb-1">
-                            ${task.text}
+                            ${escapeHtml(task.text)}
                         </p>
+                        ${Array.isArray(task.photos) ? `<div class="flex flex-wrap gap-2">${task.photos.map((photo, index) => `<button type="button" class="text-xs px-2 py-1 rounded bg-blue-50 text-blue-800 window-no-drag" onclick="window.viewTaskPhoto('${task.id}', ${isShared}, ${index})" title="${escapeAttribute(photo.name)}">사진 ${index + 1} 보기</button>`).join('')}</div>` : ''}
 
                         <!-- 하단 정보 라인 -->
                         <div class="task-card-meta flex items-center space-x-3 mt-1 text-xs">
@@ -4409,13 +4602,13 @@
                             <!-- 작성자 이름 (공유 업무일 경우만 표시) -->
                             ${isShared && (task.creatorName || task.creatorId) ? `
                                 <span class="text-gray-500">
-                                    작성자: <span class="font-medium text-gray-700">${creatorDisplay}</span>
+                                    작성자: <span class="font-medium text-gray-700">${escapeHtml(creatorDisplay)}</span>
                                 </span>
                             ` : ''}
 
                             ${isShared && assigneeDisplay ? `
                                 <span class="text-gray-500">
-                                    담당자: <span class="font-medium text-gray-700">${assigneeDisplay}</span>
+                                    담당자: <span class="font-medium text-gray-700">${escapeHtml(assigneeDisplay)}</span>
                                 </span>
                             ` : ''}
 
@@ -4433,12 +4626,12 @@
                         ${task.dueDate ? `<span class="${dDayClasses}">${statusText}</span>` : ''}
 
                         <div class="flex items-center space-x-1.5">
-            ${state.isAdmin ? `
+            ${canEditTask(task.id, isShared) ? `
                             <button
                                 onclick="window.openTaskEditModal('${task.id}', ${isShared})"
                                 class="text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 rounded-full p-1 window-no-drag"
                                 aria-label="업무 수정"
-                                title="업무 수정 (관리자)"
+                                title="업무 수정"
                             >
                                 ${createIcon('Edit2', 'w-4 h-4')}
                             </button>
@@ -4555,7 +4748,7 @@
                 <div id="server-switch-modal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 window-no-drag">
                     <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm transform transition-all scale-100 duration-300">
                         <div class="flex justify-between items-center p-4 border-b border-gray-200">
-                            <h2 class="text-lg font-bold text-indigo-700">서버 전환 비밀번호</h2>
+                            <h2 class="text-lg font-bold text-indigo-700">${IS_JINDO_EDITION ? '진도센터 첫 접속 인증' : '서버 전환 비밀번호'}</h2>
                             <button id="server-switch-close-btn" class="text-gray-400 hover:text-gray-600 p-1 rounded-full hover:bg-gray-100">
                                 ${createIcon('X', 'w-5 h-5')}
                             </button>
@@ -4607,8 +4800,9 @@
 
             const closeBtn = document.getElementById('server-switch-close-btn');
             const cancelBtn = document.getElementById('server-switch-cancel-btn');
-            if (closeBtn) closeBtn.onclick = closeModal;
-            if (cancelBtn) cancelBtn.onclick = closeModal;
+            const cancel = IS_JINDO_EDITION ? () => ipcRenderer.send('window-close') : closeModal;
+            if (closeBtn) closeBtn.onclick = cancel;
+            if (cancelBtn) cancelBtn.onclick = cancel;
 
             const form = document.getElementById('server-switch-form');
             form.onsubmit = async (e) => {
@@ -4619,6 +4813,19 @@
                 }
                 const passwordInput = document.getElementById('server-switch-password');
                 const password = passwordInput ? passwordInput.value : '';
+                if (IS_JINDO_EDITION) {
+                    try {
+                        await jindoTaskRequest('verify', { code: password });
+                    } catch (error) {
+                        setState({ serverSwitchError: error.message });
+                        return;
+                    }
+                    if (usesJindoTasks()) {
+                        closeModal();
+                        void jindoRefresh?.();
+                        return;
+                    }
+                }
                 const result = await ipcRenderer.invoke('confirm-server-switch', {
                     appId: state.serverSwitchTargetAppId,
                     password
@@ -4880,6 +5087,13 @@
                                 ></textarea>
                             </div>
                             
+                            ${appId === TASK_PHOTO_CENTER_ID ? `
+                            <div class="mb-4">
+                                <label for="task-photos" class="block text-sm font-medium mb-1">${usesJindoTasks() ? '사진 첨부 (최대 5장, 공유 업무 합계 3MB)' : '사진 첨부 (최대 5장, 장당 5MB)'}</label>
+                                <input id="task-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple />
+                                <p id="task-photo-error" role="alert" class="text-sm text-red-600"></p>
+                            </div>
+                            ` : ''}
                             <div id="task-type-container" class="mb-6 p-3 rounded-lg border bg-indigo-50 border-indigo-300">
                                 <p class="text-xs font-semibold mb-2 text-gray-700">업무 유형 선택</p>
                                 
@@ -4986,11 +5200,16 @@
                 const dueDate = document.getElementById('dueDate').value;
                 const memoText = document.getElementById('memoText').value;
                 const isShared = form.querySelector('input[name="taskType"]:checked').value === 'shared';
+                const photos = Array.from(document.getElementById('task-photos')?.files || []);
+                if (photos.length > 5 || photos.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size === 0 || file.size > 5 * 1024 * 1024)) {
+                    document.getElementById('task-photo-error').textContent = 'JPG, PNG, WebP 사진을 장당 5MB 이하로 최대 5장 선택해주세요.';
+                    return;
+                }
                 
                 submitButton.disabled = true;
                 submitText.textContent = '등록 중...';
 
-                const success = await handleAddTask(taskText, dueDate, isShared, memoText, assigneeText); // 메모 포함 등록
+                const success = await handleAddTask(taskText, dueDate, isShared, memoText, assigneeText, photos);
 
                 if (!success) {
                     submitButton.disabled = false;
@@ -5156,7 +5375,7 @@
                         <div class="flex justify-between items-center p-4 border-b border-gray-200">
                             <div>
                                 <h2 class="text-lg font-bold text-indigo-700">표 편집</h2>
-                                <p class="text-xs text-gray-500">업무: <span class="font-semibold text-gray-800">${state.tableEditTitle || ''}</span></p>
+                                <p class="text-xs text-gray-500">업무: <span class="font-semibold text-gray-800">${escapeHtml(state.tableEditTitle)}</span></p>
                             </div>
                             <button id="table-modal-close-btn" class="text-gray-400 hover:text-gray-600 p-1 rounded-full hover:bg-gray-100">
                                 ${createIcon('X', 'w-5 h-5')}
@@ -5524,9 +5743,9 @@
                             </button>
                         </div>
                         <div class="p-4 space-y-3">
-                            <div class="text-sm text-gray-500">업무: <span class="font-semibold text-gray-800">${state.memoModalTitle || ''}</span></div>
+                            <div class="text-sm text-gray-500">업무: <span class="font-semibold text-gray-800">${escapeHtml(state.memoModalTitle)}</span></div>
                             <div class="p-3 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-800 whitespace-pre-line break-words">
-                                ${state.memoModalContent || '메모 내용이 없습니다.'}
+                                ${escapeHtml(state.memoModalContent || '메모 내용이 없습니다.')}
                             </div>
                         </div>
                         <div class="flex justify-end p-4 pt-0">
@@ -5563,7 +5782,7 @@
                         </div>
                         <form id="memo-edit-form" class="p-4 space-y-4">
                             <div class="space-y-1">
-                                <div class="text-sm text-gray-500">업무: <span class="font-semibold text-gray-800">${state.memoEditTitle || ''}</span></div>
+                                <div class="text-sm text-gray-500">업무: <span class="font-semibold text-gray-800">${escapeHtml(state.memoEditTitle)}</span></div>
                                 <textarea
                                     id="memo-edit-input"
                                     rows="5"
@@ -5790,9 +6009,10 @@
                     <div class="flex flex-col items-center justify-center min-h-[50vh] bg-gray-50 p-8">
                         ${createIcon('Loader', 'w-8 h-8 text-indigo-500 animate-spin mr-2')}
                         <p class="text-gray-600 mt-3">인증 및 데이터를 불러오는 중...</p>
-                        <p class="text-xs text-gray-400 mt-1">현재 서버: ${getServerLabel(appId)}</p>
+                        <p class="text-xs text-gray-400 mt-1">현재 서버: ${IS_JINDO_EDITION ? '진도센터' : getServerLabel(appId)}</p>
                     </div>
                 `;
+                if (IS_JINDO_EDITION) renderServerSwitchModal();
                 return;
             }
 
@@ -5892,7 +6112,7 @@
                         <div class="admin-titlebar">
                             <div class="admin-brand window-no-drag">
                                 ${createIcon('Share2')}
-                                <h1>업무 공유 플랫폼</h1>
+                                <h1>${IS_JINDO_EDITION ? '진도센터 업무공유' : '업무 공유 플랫폼'}</h1>
                             </div>
                             <div class="admin-title-actions window-no-drag">
                                 <button id="open-task-modal-btn" class="admin-title-btn primary" title="새 업무 등록">
@@ -5929,7 +6149,7 @@
                                     <p class="admin-identity-line">닉네임: <strong>${state.nickname || '미설정'}</strong></p>
                                     <p class="admin-identity-line">ID: <span class="font-mono">${state.userId ? state.userId.substring(0, 8) + '...' : '로그인 중...'}</span></p>
                                     <p class="admin-identity-line">현재 서버: <strong>${getServerLabel(appId)}</strong></p>
-                                    ${state.isAdmin ? `
+                                    ${state.isAdmin && !IS_JINDO_EDITION ? `
                                         <button id="open-server-password-btn" class="admin-password-btn" title="서버 비밀번호 설정">
                                             서버 비밀번호 설정
                                         </button>
@@ -5946,9 +6166,9 @@
                                     ${hasUnreadNotices ? `<span class="admin-unread-dot" aria-label="읽지 않은 공지사항"></span>` : ''}
                                 </div>
                                 <div class="admin-quick-item">
-                                    <button id="open-dispatch-rotation-btn" class="admin-quick-btn dispatch" title="파견지 순번 열기">
+                                    <button id="open-tomorrow-forecast-btn" class="admin-quick-btn forecast" title="내일의 예보 열기">
                                         ${createIcon('Calendar')}
-                                        파견지 순번
+                                        내일의 예보
                                     </button>
                                 </div>
                                 <div id="holiday-work-panel" class="admin-quick-item">
@@ -6031,9 +6251,9 @@
             document.getElementById('open-task-modal-btn').onclick = () => setState({ isTaskModalOpen: true, isNicknameModalOpen: false, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
             document.getElementById('open-nickname-modal-btn').onclick = () => setState({ isNicknameModalOpen: true, isTaskModalOpen: false, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
             document.getElementById('open-notice-modal-btn').onclick = () => setState({ isNoticeModalOpen: true, isHolidayWorkMenuOpen: false, isPreDepartureCheckMenuOpen: false, statusMessage: '' });
-            const dispatchRotationButton = document.getElementById('open-dispatch-rotation-btn');
-            if (dispatchRotationButton) {
-                dispatchRotationButton.onclick = () => window.openDispatchRotationPage();
+            const tomorrowForecastButton = document.getElementById('open-tomorrow-forecast-btn');
+            if (tomorrowForecastButton) {
+                tomorrowForecastButton.onclick = () => window.openTomorrowForecastPage();
             }
             const holidayWorkToggleBtn = document.getElementById('holiday-work-toggle-btn');
             if (holidayWorkToggleBtn) {

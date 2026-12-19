@@ -1,15 +1,24 @@
-const { app, BrowserWindow, screen, Menu, ipcMain, Notification } = require('electron');
+const { app, BrowserWindow, screen, Menu, ipcMain, Notification, safeStorage } = require('electron');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
 const crypto = require('crypto');
 const fs = require('fs-extra'); // 설정 파일 처리를 위해 사용
+const PACKAGE_METADATA = require('./package.json');
+const JINDO_EDITION = PACKAGE_METADATA.jindoEdition === true;
+const APP_UPDATES_ENABLED = !JINDO_EDITION || PACKAGE_METADATA.jindoAutoUpdates === true;
+const JINDO_SERVER_ID = 'jindo-center-f9754e40-dce2-40ca-bab4-1bdb9212ae2c';
+const JINDO_APP_ID = 'com.yourcompany.taskplatform.jindo';
+if (JINDO_EDITION) {
+    app.setPath('userData', path.join(app.getPath('appData'), 'task-sharing-platform-jindo'));
+}
 
 // 설정 파일 경로 정의
 const USER_DATA_PATH = app.getPath('userData');
 const SERVER_SETTINGS_PATH = path.join(USER_DATA_PATH, 'server_settings.json'); // 마지막 사용 ID 저장
 const TEAM_LIST_PATH = path.join(USER_DATA_PATH, 'team_list.json'); // 팀 목록 저장
 const ADMIN_SETTINGS_PATH = path.join(USER_DATA_PATH, 'admin_settings.json'); // 관리자 비밀번호 저장
+const JINDO_AUTH_PATH = path.join(USER_DATA_PATH, 'jindo-auth.bin');
 
 // 기본 팀 목록 (설정 파일이 없을 경우 사용)
 const INITIAL_TEAM_SERVERS = [
@@ -25,7 +34,7 @@ let CURRENT_APP_ID = DEFAULT_APP_ID; // 현재 선택된 서버 ID (라디오 �
 let ADMIN_SETTINGS = { passwordSalt: '', passwordHash: '' };
 let MAIN_WINDOW = null;
 const MAXIMIZED_CHILD_WINDOW_NAMES = new Set([
-    'dispatch-rotation',
+    'tomorrow-forecast',
     'holiday-work-admin',
     'pre-departure-check-jindo',
     'pre-departure-check-namgang',
@@ -195,6 +204,22 @@ function verifyServerPassword(server, password) {
     return { ok: true };
 }
 
+function jindoPasswordRevision(server) {
+    if (!server || !isServerPasswordSet(server)) return null;
+    return crypto.createHash('sha256')
+        .update(JSON.stringify([server.appId, server.passwordSalt, server.passwordHash]))
+        .digest('hex');
+}
+
+async function hasRememberedJindoAccess(revision) {
+    if (!revision || !safeStorage.isEncryptionAvailable()) return false;
+    try {
+        return safeStorage.decryptString(await fs.readFile(JINDO_AUTH_PATH)) === revision;
+    } catch {
+        return false;
+    }
+}
+
 async function updateServerPassword(appId, currentPassword, newPassword, allowNoPassword) {
     const server = getServerById(appId);
     if (!server) {
@@ -244,6 +269,7 @@ async function updateServerPassword(appId, currentPassword, newPassword, allowNo
 }
 
 function requestServerSwitch(appId, windowRef) {
+    if (JINDO_EDITION && appId !== JINDO_SERVER_ID) return;
     const server = getServerById(appId);
     if (!windowRef || !server) return;
     if (server.allowNoPassword) {
@@ -257,6 +283,7 @@ function requestServerSwitch(appId, windowRef) {
 }
 
 function applyServerSwitch(appId, windowRef) {
+    if (JINDO_EDITION && appId !== JINDO_SERVER_ID) return;
     const server = getServerById(appId);
     if (!server) return;
     CURRENT_APP_ID = appId;
@@ -301,12 +328,14 @@ function createServerEditorWindow() {
 
 // IPC 리스너 설정 (편집기 창과 통신 및 알림 처리)
 function setupIpcListeners() {
+    ipcMain.on('get-jindo-edition', (event) => { event.returnValue = JINDO_EDITION; });
     ipcMain.on('request-team-list', (event) => {
         // 현재 로드된 팀 목록을 편집기 창으로 보냅니다.
         event.reply('response-team-list', TEAM_SERVERS);
     });
 
     ipcMain.on('save-team-list', async (event, payload) => {
+        if (JINDO_EDITION) return;
         try {
             const incomingTeams = payload && Array.isArray(payload.teams) ? payload.teams : [];
             const adminPassword = payload && typeof payload.adminPassword === 'string'
@@ -372,6 +401,7 @@ function setupIpcListeners() {
     ipcMain.handle('weather-panel-set', (_event, { open }) => setWeatherPanelOpen(Boolean(open)));
     ipcMain.on('weather-panel-close', () => { setWeatherPanelOpen(false); });
     ipcMain.on('install-update-now', () => {
+        if (!APP_UPDATES_ENABLED || !app.isPackaged) return;
         autoUpdater.quitAndInstall();
     });
 
@@ -391,16 +421,28 @@ function setupIpcListeners() {
         return verifyServerPassword(server, password);
     });
 
-    ipcMain.handle('confirm-server-switch', (event, { appId, password }) => {
+    ipcMain.handle('confirm-server-switch', async (event, { appId, password }) => {
+        if (JINDO_EDITION && appId !== JINDO_SERVER_ID) return { ok: false };
         const server = getServerById(appId);
+        const revision = JINDO_EDITION ? jindoPasswordRevision(server) : null;
+        if (JINDO_EDITION && !revision) return { ok: false, error: '일반 업무 공유 플랫폼에서 진도센터 비밀번호를 먼저 설정해주세요.' };
         const verify = verifyServerPassword(server, password);
         if (!verify.ok) return verify;
         const windowRef = BrowserWindow.fromWebContents(event.sender) || MAIN_WINDOW;
+        if (JINDO_EDITION) {
+            try {
+                if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption unavailable');
+                await fs.outputFile(JINDO_AUTH_PATH, safeStorage.encryptString(revision));
+            } catch {
+                return { ok: false, error: '이 PC에 인증 정보를 저장할 수 없습니다.' };
+            }
+        }
         applyServerSwitch(appId, windowRef);
         return { ok: true };
     });
 
     ipcMain.handle('update-server-password', async (_event, { appId, currentPassword, newPassword, allowNoPassword }) => {
+        if (JINDO_EDITION) return { ok: false };
         return updateServerPassword(appId, currentPassword, newPassword, allowNoPassword);
     });
 
@@ -408,6 +450,24 @@ function setupIpcListeners() {
         const normalized = Array.isArray(teams)
             ? teams.map(normalizeTeamServer)
             : [];
+        if (JINDO_EDITION) {
+            TEAM_SERVERS = normalized.filter(team => team.appId === JINDO_SERVER_ID);
+            const win = BrowserWindow.fromWebContents(_event.sender);
+            const server = TEAM_SERVERS[0];
+            const revision = jindoPasswordRevision(server);
+            if (CURRENT_APP_ID === JINDO_SERVER_ID) {
+                win?.webContents.send('set-server-id', JINDO_SERVER_ID);
+            } else if (await hasRememberedJindoAccess(revision)) {
+                applyServerSwitch(JINDO_SERVER_ID, win);
+            } else {
+                win?.webContents.send('request-server-switch', {
+                    appId: JINDO_SERVER_ID,
+                    label: '진도센터',
+                    passwordSetupRequired: !revision
+                });
+            }
+            return { ok: true };
+        }
         TEAM_SERVERS = normalized;
         try {
             await fs.writeJson(TEAM_LIST_PATH, TEAM_SERVERS, { spaces: 2 });
@@ -473,7 +533,7 @@ function createApplicationMenu(currentAppId) {
         }] : []),
         
         // [Server] 메뉴 추가 (Edit 대신)
-        serverMenu,
+        ...(JINDO_EDITION ? [] : [serverMenu]),
 
         // [View] 메뉴 (개발자 도구 등)
         {
@@ -564,7 +624,9 @@ function setupAutoUpdater(mainWindow) {
         sendUpdateEvent('update-download-complete');
     });
 
-    autoUpdater.checkForUpdates();
+    autoUpdater.checkForUpdates().catch(error => {
+        console.error('Update check failed:', error);
+    });
 }
 
 // ===============================================================
@@ -731,7 +793,8 @@ function createWindow(initialAppId) {
         minHeight: 500,
         x: xPos, 
         y: yPos, 
-        title: '업무 공유 플랫폼',
+        title: JINDO_EDITION ? '진도센터 업무공유' : '업무 공유 플랫폼',
+        ...(JINDO_EDITION ? { icon: path.join(__dirname, 'assets', 'jindo-icon.png') } : {}),
         
         // 창 고정 기능 제거
         frame: SHOW_SYSTEM_FRAME, 
@@ -799,12 +862,12 @@ function createWindow(initialAppId) {
 
     mainWindow.webContents.on('context-menu', (event, params) => {
         const currentMenu = Menu.buildFromTemplate([
-            { label: '--- 서버 전환 ---', enabled: false }, 
+            ...(JINDO_EDITION ? [] : [{ label: '--- 서버 전환 ---', enabled: false },
             ...buildServerSwitchMenu(),
             { type: 'separator' },
             
             { label: '서버 목록 편집 (Edit)', click: createServerEditorWindow }, 
-            { type: 'separator' },
+            { type: 'separator' }]),
 
             { label: '--- 설정 ---', enabled: false },
             { 
@@ -838,7 +901,7 @@ function createWindow(initialAppId) {
 app.whenReady().then(async () => {
     // Windows에서 토스트 알림을 정상적으로 띄우려면 AppUserModelId 설정이 필요합니다.
     if (process.platform === 'win32') {
-        app.setAppUserModelId(app.getName());
+        app.setAppUserModelId(JINDO_EDITION ? JINDO_APP_ID : app.getName());
     }
 
     await loadAdminSettings();
@@ -847,8 +910,8 @@ app.whenReady().then(async () => {
     setupIpcListeners(); 
     
     // 팀 목록과 마지막 사용 서버 ID를 로드합니다.
-    await loadTeamList();
-    const initialAppId = await loadLastServerId(); 
+    if (!JINDO_EDITION) await loadTeamList();
+    const initialAppId = JINDO_EDITION ? null : await loadLastServerId();
     CURRENT_APP_ID = initialAppId;
     
     // 앱의 메뉴(Alt 키로 접근하는 메뉴바)를 설정
@@ -856,10 +919,10 @@ app.whenReady().then(async () => {
     
     // 메인 창 생성
     const mainWindow = createWindow(initialAppId); 
-    setupAutoUpdater(mainWindow);
+    if (APP_UPDATES_ENABLED) setupAutoUpdater(mainWindow);
     
     // 자동 실행 설정 (앱 설치 시 최초 1회만 실행되도록 main.js에 구현되어 있음)
-    setAutoStart(); 
+    if (!JINDO_EDITION) setAutoStart();
 });
 
 // 모든 창이 닫히면 앱을 종료합니다. (macOS 제외)
