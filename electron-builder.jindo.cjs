@@ -21,7 +21,7 @@ module.exports = {
     directories: { output: 'dist/jindo' },
     extraMetadata: {
         name: 'task-sharing-platform-jindo',
-        version: '1.8.1',
+        version: '1.8.2',
         jindoEdition: true,
         jindoAutoUpdates: Boolean(jindoPublish)
     },

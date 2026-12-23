@@ -857,8 +857,8 @@
         if (IS_JINDO_EDITION) document.title = '진도센터 업무공유';
         let appId = null; 
         const HOLIDAY_WORK_LINKS = Object.freeze({
-            admin: 'https://komsa-comp-leave.pages.dev/mokpo/admin',
-            personal: 'https://komsa-comp-leave.pages.dev/mokpo/'
+            admin: `https://komsa-comp-leave.pages.dev/${IS_JINDO_EDITION ? 'jindo/admin.html' : 'mokpo/admin'}`,
+            personal: `https://komsa-comp-leave.pages.dev/${IS_JINDO_EDITION ? 'jindo/' : 'mokpo/'}`
         });
         const PRE_DEPARTURE_CHECK_LINKS = Object.freeze({
             jindo: 'https://vessel-inspection-app.pages.dev/#jindo',
