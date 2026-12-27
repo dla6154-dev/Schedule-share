@@ -2611,8 +2611,11 @@
             });
         };
 
+        // 진도용은 관리자 모드가 없어서 누구나 공지를 관리한다
+        const canManageNotices = () => IS_JINDO_EDITION || state.isAdmin;
+
         window.openNoticeEditorWindow = (mode, noticeId = null) => {
-            if (!state.isAdmin) {
+            if (!canManageNotices()) {
                 setState({ statusMessage: "관리자 모드에서만 공지사항을 등록/수정할 수 있습니다." });
                 return;
             }
@@ -3766,7 +3769,7 @@
         };
 
         window.handleSaveNoticeFromEditor = async (mode, noticeId, title, content) => {
-            if (!state.isAdmin) {
+            if (!canManageNotices()) {
                 setState({ statusMessage: "관리자 모드에서만 공지사항을 등록/수정할 수 있습니다." });
                 return false;
             }
@@ -3804,7 +3807,7 @@
                         content: trimmedContent,
                         createdAt: serverTimestamp(),
                         creatorId: state.userId,
-                        creatorName: state.nickname || '관리자'
+                        creatorName: state.nickname || (IS_JINDO_EDITION ? '닉네임 미설정' : '관리자')
                     });
                     setState({ statusMessage: "공지사항이 등록되었습니다." });
                 }
@@ -3817,7 +3820,7 @@
         };
 
         window.handleDeleteNotice = async (noticeId) => {
-            if (!state.isAdmin) {
+            if (!canManageNotices()) {
                 setState({ statusMessage: "관리자 모드에서만 공지사항을 삭제할 수 있습니다." });
                 return false;
             }
@@ -5544,7 +5547,7 @@
                                 </button>
                                 <div class="flex items-center gap-2">
                                     <span class="text-xs text-gray-400">${state.noticeReadMap.get(notice.id) ? '읽음' : '미읽음'}</span>
-                                    ${state.isAdmin ? `
+                                    ${canManageNotices() ? `
                                         <button type="button" class="notice-edit-btn p-1 text-indigo-500 hover:text-indigo-700" data-notice-edit="${escapeAttribute(notice.id)}" title="공지 수정">
                                             ${createIcon('Edit2', 'w-4 h-4')}
                                         </button>
@@ -5558,7 +5561,7 @@
                     </ul>
                 `;
 
-            const adminActionHtml = state.isAdmin ? `
+            const adminActionHtml = canManageNotices() ? `
                 <button
                     id="open-notice-editor-btn"
                     class="flex items-center text-xs font-semibold px-3 py-1 bg-indigo-500 hover:bg-indigo-700 text-white rounded-lg shadow transition duration-150"
@@ -6074,14 +6077,14 @@
                                     ${createIcon('User', 'w-4 h-4')}
                                     닉네임 설정
                                 </button>
-                                <button
+                                ${!IS_JINDO_EDITION ? `<button
                                     id="admin-toggle-btn"
                                     onclick="${state.isAdmin ? 'toggleAdminMode()' : 'setState({ isAdminModalOpen: true })'}"
                                     class="admin-window-btn ${state.isAdmin ? 'close' : ''}"
                                     title="${state.isAdmin ? '관리자 모드 해제' : '관리자 모드 활성화 (9594)'}"
                                 >
                                     ${createIcon('Settings', 'w-4 h-4')}
-                                </button>
+                                </button>` : ''}
                                 <div class="admin-window-controls">
                                     <button id="minimize-window-btn" class="admin-window-btn" title="창 최소화">
                                         ${createIcon('Minus', 'w-4 h-4')}
