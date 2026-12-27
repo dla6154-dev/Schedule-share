@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
@@ -1568,7 +1568,7 @@
         
         const initialAuthToken = null; 
         const firebaseConfig = FIREBASE_CONFIG;
-        let APP_VERSION = "1.7.10";
+        let APP_VERSION = "1.7.11";
                 if (ipcRenderer) {
             try {
                 APP_VERSION = ipcRenderer.sendSync('get-app-version');
@@ -2566,10 +2566,6 @@
          * 관리자 업무 수정 모달 열기/닫기
          */
         window.openTaskEditModal = (taskId, isShared) => {
-            if (!canEditTask(taskId, isShared)) {
-                setState({ statusMessage: "관리자 모드에서만 업무를 수정할 수 있습니다." });
-                return;
-            }
             const targetList = isShared ? state.tasks : state.privateTasks;
             const targetTask = targetList.find(t => t.id === taskId);
             if (!targetTask) return;
@@ -3848,9 +3844,6 @@
         // Task 추가 함수 (등록 후 알림 요청 제거, 리스너가 처리)
         const TASK_PHOTO_CENTER_ID = 'jindo-center-f9754e40-dce2-40ca-bab4-1bdb9212ae2c';
         const usesJindoTasks = () => IS_JINDO_EDITION && appId === TASK_PHOTO_CENTER_ID;
-        const canEditTask = (taskId, isShared) => isShared && usesJindoTasks()
-            ? state.tasks.find(task => task.id === taskId)?.creatorId === state.userId
-            : state.isAdmin;
 
         async function jindoTaskRequest(action, data = {}) {
             const token = await state.auth?.currentUser?.getIdToken();
@@ -3865,7 +3858,7 @@
             const { error } = await response.json().catch(() => ({}));
             const failure = new Error({
                 code_required: '진도센터 접속 코드가 필요하거나 일치하지 않습니다.',
-                not_allowed: '작성자만 이 업무를 수정하거나 삭제할 수 있습니다.',
+                not_allowed: '이미 삭제된 업무이거나 접속 권한이 없습니다.',
                 rate_limited: '인증 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.',
                 invalid_photo: '지원하는 사진 형식과 첨부 용량을 확인해주세요.'
             }[error] || '진도센터 업무 서버에 연결할 수 없습니다.');
@@ -4142,10 +4135,6 @@
          * 관리자 업무 수정 함수
          */
         window.handleUpdateTask = async () => {
-            if (!canEditTask(state.taskEditId, state.taskEditIsShared)) {
-                setState({ statusMessage: "이 업무를 수정할 수 없습니다." });
-                return false;
-            }
             if (state.isFirebaseError || !state.db || !state.userId || !appId) {
                 setState({ statusMessage: "인증 정보를 불러오는 중이거나 Firebase 오류입니다." });
                 return false;
@@ -4258,57 +4247,25 @@
             const { sharedRef, resolutionRef, privateRef } = getCollectionRefs();
             
             if (isShared) {
-                if (usesJindoTasks() && state.tasks.find(task => task.id === taskId)?.creatorId === state.userId) {
-                    if (!window.confirm('이 공유 업무를 팀 전체에서 삭제하시겠습니까?')) return;
-                    try {
+                const taskTitle = state.tasks.find(task => task.id === taskId)?.text || '공유 업무';
+                if (!window.confirm(`'${taskTitle}' 업무를 삭제하시겠습니까?\n팀 전체에서 사라지며 되돌릴 수 없습니다.`)) return;
+                try {
+                    if (usesJindoTasks()) {
                         await jindoTaskRequest('delete', { taskId });
                         void jindoRefresh?.();
-                        setState({ statusMessage: '공유 업무를 삭제했습니다.' });
-                    } catch (error) {
-                        setState({ statusMessage: error.message });
+                    } else {
+                        if (!sharedRef) throw new Error('공유 업무 저장소를 찾을 수 없습니다.');
+                        await deleteDoc(doc(sharedRef, taskId));
+                        // 내 완료 상태 기록 정리 (실패해도 업무 삭제에는 영향 없음)
+                        if (resolutionRef) await deleteDoc(doc(resolutionRef, taskId)).catch(() => {});
                     }
-                    return;
+                    setState({ statusMessage: '공유 업무를 삭제했습니다.' });
+                } catch (error) {
+                    console.error("공유 업무 삭제 오류:", error);
+                    setState({ statusMessage: `공유 업무 삭제 중 오류가 발생했습니다: ${error.message}` });
                 }
-                
-                if (state.isAdmin && !usesJindoTasks()) {
-                    if (!sharedRef) {
-                        setState({ statusMessage: "공유 업무 저장소를 찾을 수 없습니다." });
-                        return;
-                    }
-                    // ?? [수정] 관리자 모드: Firestore에서 공유 업무 문서 자체를 영구 삭제
-                    if (!window.confirm(`[관리자 모드] 팀 공유 업무를 영구 삭제하시겠습니까? 팀 전체에서 사라집니다!`)) {
-                        return;
-                    }
-
-                    try {
-                        const taskDocRef = doc(sharedRef, taskId);
-                        await deleteDoc(taskDocRef);
-                        
-                        // [추가] 관리자가 삭제 시, 모든 사용자의 resolution_status 문서도 정리 (선택적)
-                        if (resolutionRef) {
-                            const resolutionDocRef = doc(resolutionRef, taskId);
-                            await deleteDoc(resolutionDocRef);
-                        }
-
-                        setState({ statusMessage: `[관리자] 공유 업무가 영구 삭제되었습니다.` });
-                    } catch (error) {
-                        console.error("공유 업무 영구 삭제 오류:", error);
-                        setState({ statusMessage: `[관리자] 공유 업무 삭제 중 오류 발생: ${error.message}` });
-                    }
-                    return;
-                } 
-                
-                // ?? 일반 사용자 모드: 실제 삭제 대신 개인 완료 상태를 토글
-                if (!resolutionRef) {
-                     setState({ statusMessage: "공유 업무 저장소를 찾을 수 없습니다." });
-                     return;
-                 }
-                if (!window.confirm(`공유 업무는 팀 전체에서 삭제할 수 없습니다. 개인적으로 [완료] 상태로 처리하시겠습니까?`)) {
-                     return;
-                 }
-                window.handleToggleTask(taskId, true); // 개인 완료 상태로 토글
-                 return; 
-            } 
+                return;
+            }
 
             // 개인 업무 삭제
             if (!privateRef) {
@@ -4566,13 +4523,9 @@
             const toggleIcon = isCompleted ? createIcon('CheckCircle', 'w-5 h-5') : createIcon('Circle', 'w-5 h-5');
             const toggleColor = isCompleted ? 'text-green-500' : 'text-gray-400 hover:text-indigo-500';
 
-            // [수정] 삭제 버튼의 텍스트와 색상을 관리자 모드에 따라 변경
-            const deleteButtonClasses = state.isAdmin 
-                ? 'text-red-500 hover:text-red-700 bg-red-100 hover:bg-red-200 rounded-full p-1'
-                : 'text-gray-300 hover:text-red-500';
-            const deleteButtonTooltip = isShared && usesJindoTasks()
-                ? (task.creatorId === state.userId ? '공유 업무 삭제' : '개인 완료 처리')
-                : state.isAdmin ? '[관리자] 영구 삭제' : '개인 완료 처리';
+            // 삭제 버튼: 누르면 확인창을 띄운 뒤 삭제
+            const deleteButtonClasses = 'text-gray-300 hover:text-red-500';
+            const deleteButtonTooltip = '업무 삭제';
 
             return `
                 <li class="${liClasses}">
@@ -4626,16 +4579,14 @@
                         ${task.dueDate ? `<span class="${dDayClasses}">${statusText}</span>` : ''}
 
                         <div class="flex items-center space-x-1.5">
-            ${canEditTask(task.id, isShared) ? `
                             <button
                                 onclick="window.openTaskEditModal('${task.id}', ${isShared})"
-                                class="text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 rounded-full p-1 window-no-drag"
+                                class="text-gray-500 hover:text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-full p-1 window-no-drag"
                                 aria-label="업무 수정"
                                 title="업무 수정"
                             >
                                 ${createIcon('Edit2', 'w-4 h-4')}
                             </button>
-                            ` : ''}
                             <button
                                 onclick="window.openTableWindow('${task.id}', ${isShared})"
                                 class="${hasTableContent ? 'text-amber-600 hover:text-amber-800 bg-amber-50 hover:bg-amber-100' : 'text-gray-300 hover:text-gray-500 bg-gray-100 hover:bg-gray-200'} rounded-full p-1 window-no-drag"
@@ -4655,7 +4606,7 @@
                             </button>
                             ` : ''}
 
-                            <!-- 삭제/완료 버튼 (관리자 모드에 따라 동작 변경) -->
+                            <!-- 삭제 버튼 (확인창 후 삭제) -->
                             <button
                                 onclick="window.handleDeleteTask('${task.id}', ${isShared})"
                                 class="${deleteButtonClasses} transition duration-150 p-1 window-no-drag"
@@ -5844,7 +5795,7 @@
                 <div id="task-edit-modal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 window-no-drag">
                     <div class="bg-white rounded-xl shadow-2xl w-full max-w-md transform transition-all scale-100 duration-300">
                         <div class="flex justify-between items-center p-4 border-b border-gray-200">
-                            <h2 class="text-lg font-bold text-red-700">업무 수정 (관리자)</h2>
+                            <h2 class="text-lg font-bold text-red-700">업무 수정</h2>
                             <button id="task-edit-close-btn" class="text-gray-400 hover:text-gray-600 p-1 rounded-full hover:bg-gray-100">
                                 ${createIcon('X', 'w-5 h-5')}
                             </button>
